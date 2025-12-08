@@ -1,8 +1,6 @@
 #include "lib_ee152.h"		// for ???
 #include "stm32l432xx.h"
 #include <stdint.h>
-
-
 ////////////////////////////////////////////////////
 // This portion of the file contains debug-related functions.
 //    -	analogWriteDbg (pin, val, offset, shift_rt_amt, when_to_start):
@@ -85,7 +83,8 @@ void analogWriteFromFile (enum Pin pin) {
 //	parameter. Instead, you define ANALOG_READ_FILENAME and it returns
 //	successive integers from that file. When it gets to the end, it loops
 //	back around again.
-#define ANALOG_READ_FILENAME "kalan_canned_ecg.txt"
+//#define ANALOG_READ_FILENAME "example_2_ecg.txt"
+#define ANALOG_READ_FILENAME "example_ecg.txt"
 static unsigned short int analogRead_data[] = {
 #include ANALOG_READ_FILENAME
 };

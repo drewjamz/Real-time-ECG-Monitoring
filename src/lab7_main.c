@@ -22,6 +22,7 @@
 #include <stdbool.h>
 #include <math.h>
 #include "lib_ee152.h"
+#include <stdlib.h>
 
 ///////////////////////////////////////////////////////////
 // Biquad filtering.
@@ -175,20 +176,22 @@ static void mov_tri_init (Moving_tri *tri) {
 
 // Triangle filter
 static float mov_tri (Moving_tri *tri, float input) {
-    float result; 
-    // Store the new input in the circular buffer.
+
+    int idx_p10 = (tri->cur_idx + 10) % 20;
+    float tri_neg10 = tri->buf[idx_p10];  
+
+    float result = (tri_neg10 - tri->buf[tri->cur_idx]) * (tri_neg10 - input);
+
     tri->buf[tri->cur_idx] = input;
-    // Compute the triangle filter output.
-    int idx_m10 = (tri->cur_idx + 10) % 20,
-    idx_p10 = (tri->cur_idx + 10) % 20;
-    result = (input - tri->buf[idx_m10]) * (input - tri->buf[idx_p10]);
-    return (result);
+
+    tri->cur_idx = (tri->cur_idx + 1) % 20;
+
+    return result;
 }
 
 ///////////////////////////////////////////////////////////
 // Main code.
 ///////////////////////////////////////////////////////////
-
 
 
 // Set up storage for the three moving averages.
@@ -204,75 +207,80 @@ Moving_max moving_thresh_max;	// Maximum of lp35 to compute threshold.
 // corresponds to 240 BPM.
 static int lock_count = 0;
 
+
 #define READ_WRITE_DELAY ( 2 / portTICK_PERIOD_MS ) // sample at 500 Hz
 
 // Schedule this task every 2ms.
 void task_main_loop (void *pvParameters) {
 
     // Initialize our various filters.
-    mov_avg_init( &moving_avg_5Hz, buf_5Hz, 100);
+    mov_avg_init (&moving_avg_5Hz, buf_5Hz, 100);
+    mov_avg_init (&moving_avg_35Hz, buf_35Hz, 14);
+    mov_avg_init (&moving_avg_thresh_2sec, buf_2sec, 1000);
     mov_tri_init (&moving_tri);
     moving_max_init (&moving_thresh_max);
+    
     
     for ( ;; ) {
 	vTaskDelay (READ_WRITE_DELAY);
 
 	// Read ADC, using a spin-wait loop.
-	//uint32_t sample = analogRead (A0);
-	uint32_t sample = analogReadFromFile (1, 2);
-	analogWrite (A3, sample>>4);
+	uint32_t sample = analogRead (A0);
+	// uint32_t sample = analogReadFromFile (0, 1);
+	// analogWrite (A3, sample>>4);
 
-	// 60Hz notch filter.
 	float xn = sample / 4096.0;
-	float notch_output = xn;
+    float notch60 = xn;
 
 	//Iterate filter and state (yn = bi*xn*mi)
 	for (int i = 0; i < N_BIQUAD_SECS; i++) {
-	    notch_output = biquad_filter(&BIQUAD_FILTER[i], &g_biquad_state[i], notch_output);
+	    notch60 = biquad_filter(&BIQUAD_FILTER[i], &g_biquad_state[i], notch60);
 	}
-
-	// Safety bounds
-	xn *= 255.0;
-	if (notch_output > 255) notch_output = 255;
-	if (notch_output < 0) notch_output = 0;
-	analogWrite(A4, xn);
 
 	// 5 Hz highpass, to remove baseline drift and flatten T wave.
 	// 5Hz = 100 samples @ 2ms/sample. Note that this also turn the input
 	// into a zero-mean signal (otherwise, the absolute value later
 	// would be meaningless). 5 Hz = 100 samples.
-	// float hp_5Hz = ...
+	float hp_5Hz = notch60 - mov_avg (&moving_avg_5Hz, notch60);
 
-	// // Absolute value, in case QRS is inverted
-	// float abs = ...
+    
+    float abs_val = fabs(hp_5Hz);
 
+    //analogWrite (A4, abs_val);	// Debug output.
 	// // Triangle-filter template match. The triangle is 20ms on each side,
 	// // which is 20 samples total width (10 samples on each side).
 	// // Keep a 20-sample buffer of 'abs' to help compute this.
-	// float ttm = ...
+	float ttm = mov_tri (&moving_tri, abs_val);
 
 	// // Ttm accentuates the R peak nicely, but also has some nasty
 	// // oscillations around Q and S. So use a 35Hz low-pass filter.
 	// // 35Hz is about 29ms; it cuts the height of ttm roughly in half and
 	// // widens it by about 2x, but smooths most of the oscillations.
-	// float lp35 = ...
+	float lp35 = mov_avg (&moving_avg_35Hz, ttm);
 
 	// // Threshold computation: get the average & max of lp35 over
 	// // the last 2 cycles
-	// float thresh = ...
+    float thresh_2s_avg = mov_avg (&moving_avg_thresh_2sec, lp35);
+    //float thresh_2s_avg = 0;
+    float thresh_2s_max = mov_max(&moving_thresh_max, lp35);  
+    //float thresh_2s_max = 0;
+    float thresh = (thresh_2s_max + thresh_2s_avg) / 2;
+    //float thresh = 0;
 
 	// Add a lockout so we get one-cycle pulses. Lock for .25 sec, or
 	// 125 cycles
-        if (lock_count>0)	// In a potential R wave
-	    --lock_count;
-	//...
+    if (lock_count > 0) {
+        --lock_count;
+    }
+    if (lp35 > thresh && lock_count == 0){
+        lock_count = 125;
+    }
 
-	// Build a GPIO output trigger that fires on the R falling edge, and
-	// lasts for 10 ticks (20ms).
-	if (lock_count==125)
-	    digitalWrite (D6, 1);
-	if (lock_count==115)
-	    digitalWrite (D6, 0);
+
+    if (lock_count==125)
+        digitalWrite (D6, 1);
+    if (lock_count==115)
+        digitalWrite (D6, 0);
     }
 }
 

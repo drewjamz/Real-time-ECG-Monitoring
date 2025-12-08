@@ -1,3 +1,9 @@
+// //	Efficient circular buffer for max of a large number of points.
+// //	Each time you give it a new point, it returns the max of the most
+// //	recent 1024 points.
+// //	The trick is that it preprocesses each segment of 64 consecutive points,
+// //	remembers the max among them, and then uses a true circular buffer of
+// //	only 1024/64=16 points; each element of the circular buffer is that
 // /* This is the main file used to explore ECGs and filtering for EE152.
 //  * It matches ECG_triangle2019.py in
 //  *	Dropbox/EE152_embedded/code_filtering_python.
@@ -219,19 +225,28 @@
 
 // // One-time initialization of Moving_avg struct.
 // static void mov_tri_init (Moving_tri *tri) {
-//     //...
+//     tri->cur_idx = 0;
+//     for (int i=0; i<20; ++i) tri->buf[i]=0.0;
 // }
 
 // // Triangle filter
 // static float mov_tri (Moving_tri *tri, float input) {
-//     //...
-//     return (result);
+
+//     int idx_p10 = (tri->cur_idx + 10) % 20;
+//     float tri_neg10 = tri->buf[idx_p10];  
+
+//     float result = (tri_neg10 - tri->buf[tri->cur_idx]) * (tri_neg10 - input);
+
+//     tri->buf[tri->cur_idx] = input;
+
+//     tri->cur_idx = (tri->cur_idx + 1) % 20;
+
+//     return result;
 // }
 
 // ///////////////////////////////////////////////////////////
 // // Main code.
 // ///////////////////////////////////////////////////////////
-
 
 
 // // Set up storage for the three moving averages.
@@ -247,62 +262,98 @@
 // // corresponds to 240 BPM.
 // static int lock_count = 0;
 
+// static int lp35_prev = 0;
+
+// static uint32_t last_beat_sample = 0;
+// static float bpm = 0.0f;
+// static float bpm_filt = 0.0f;   // smoothed BPM
+// bool test = false; 
+
 // int main() {
 //     // Which file are we using?
-//     string folder = "./ECG_data";
+//     string folder = "/h/cbaile07/EE152/lab7";
 //     //string file = "3electrode_joel_ecg_6_21_25.csv";
-//     //string file = "deena6.csv";
-//     string file = "sam_trimmed_3x.csv";
+//     string file = "example_ecg.txt";
+//     //string file = "sam_trimmed_3x.csv";
+//     //analogRead_start("example_ecg.txt", 1);	// Channel 0 or 1.
 //     analogRead_start(folder + "/" + file, 0);	// Channel 0 or 1.
 
+//     //cout << "Using ECG data from "<<file<<endl;
+
 //     // Initialize our various filters.
-//     //mov_avg_init ...
+//     mov_avg_init (&moving_avg_5Hz, buf_5Hz, 100);
+//     mov_avg_init (&moving_avg_35Hz, buf_35Hz, 14);
+//     mov_avg_init (&moving_avg_thresh_2sec, buf_2sec, 1000);
 //     mov_tri_init (&moving_tri);
 //     moving_max_init (&moving_thresh_max);
     
-//     LOG("sample\tnotch60\thp_5Hz\tttm\tlp35\tthresh_2s_avg\tthresh_2s_max\tthresh\tlock_count");
+//     LOG("sample\tnotch60\thp_5Hz\tabs_val\tttm\tlp35\tthresh_2s_avg\tthresh_2s_max\tthresh\tlock_count\tbpm\tbeep");
 
 //     for (int i=0; i<6000; ++i) {
-// 	int32_t sample = analogRead ();
+// 	int32_t sample = analogRead();
 // 	if (sample == -1) break;
 
 // 	// 60Hz notch filter.
-// 	//float notch60 = ...
+//     // 	// 60Hz notch filter.
+// 	float xn = sample / 4096.0;
+//     float notch60 = xn;
+
+// 	//Iterate filter and state (yn = bi*xn*mi)
+// 	for (int i = 0; i < N_BIQUAD_SECS; i++) {
+// 	    notch60 = biquad_filter(&BIQUAD_FILTER[i], &g_biquad_state[i], notch60);
+// 	}
 
 // 	// 5 Hz highpass, to remove baseline drift and flatten T wave.
 // 	// 5Hz = 100 samples @ 2ms/sample. Note that this also turn the input
 // 	// into a zero-mean signal (otherwise, the absolute value later
 // 	// would be meaningless). 5 Hz = 100 samples.
-// 	float avg_5Hz = ...
-// 	float hp_5Hz = ...
+// 	float hp_5Hz = notch60 - mov_avg (&moving_avg_5Hz, notch60);
 
-// 	// Absolute value, in case QRS is inverted
-//     float abs = ...
+    
+//     float abs_val = fabs(hp_5Hz);
 
+//     //analogWrite (A4, abs_val);	// Debug output.
 // 	// // Triangle-filter template match. The triangle is 20ms on each side,
 // 	// // which is 20 samples total width (10 samples on each side).
 // 	// // Keep a 20-sample buffer of 'abs' to help compute this.
-// 	float ttm = ...
+// 	float ttm = mov_tri (&moving_tri, abs_val);
 
 // 	// // Ttm accentuates the R peak nicely, but also has some nasty
 // 	// // oscillations around Q and S. So use a 35Hz low-pass filter.
 // 	// // 35Hz is about 29ms; it cuts the height of ttm roughly in half and
 // 	// // widens it by about 2x, but smooths most of the oscillations.
-// 	float lp35 = ...
+// 	float lp35 = mov_avg (&moving_avg_35Hz, ttm);
 
 // 	// // Threshold computation: get the average & max of lp35 over
 // 	// // the last 2 cycles
-// 	float thresh = ...
+//     float thresh_2s_avg = mov_avg (&moving_avg_thresh_2sec, lp35);
+//     //float thresh_2s_avg = 0;
+//     float thresh_2s_max = mov_max(&moving_thresh_max, lp35);  
+//     //float thresh_2s_max = 0;
+//     float thresh = (thresh_2s_max + thresh_2s_avg) / 2;
+//     //float thresh = 0;
 
 // 	// Add a lockout so we get one-cycle pulses. Lock for .25 sec, or
 // 	// 125 cycles
-//         if (lock_count>0)	// In a potential R wave
-// 	    --lock_count;
-// 	...
+//     if (lock_count > 0) {
+//         --lock_count;
+//     }
+//     else {
+//         if (lp35 >= thresh){
+//             lock_count = 125;
+//         }
+//     }
 
-// 	LOG(sample<<'\t'<< notch60 <<'\t'<< hp_5Hz <<'\t'<< ttm <<'\t'<< lp35
-// 	    <<'\t'<< thresh_2s_avg<<'\t'<< thresh_2s_max <<'\t'<<thresh<<'\t'
-// 	    <<lock_count);
+//     if (lock_count==125)
+//         test = 1;
+//     if (lock_count==115)
+//         test = 0;
+//     //lp35_prev = lp35;
+//     LOG(sample<<'\t'<< notch60 <<'\t'<< hp_5Hz << '\t' << abs_val <<'\t'
+//         << ttm <<'\t'<< lp35 << '\t'
+//         << thresh_2s_avg << '\t' << thresh_2s_max << '\t'
+//         << thresh << '\t' << lock_count<< '\t'
+//         << bpm_filt << '\t' << test);
 //     }
 //     return (0);
 // }
